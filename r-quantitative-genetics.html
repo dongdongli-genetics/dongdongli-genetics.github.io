@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>R and Quantitative Genetics | Dongdong Li</title>
-    <meta name="description" content="Notes on R and quantitative genetics by Dr. Dongdong Li.">
+    <meta name="description" content="R tutorials for quantitative genetics by Dr. Dongdong Li: reaction norms and Finlay-Wilkinson regression, and fixed effects in rrBLUP and BGLR.">
     <meta name="author" content="Dongdong Li">
     <meta property="og:title" content="R and Quantitative Genetics | Dongdong Li">
     <meta property="og:type" content="website">
@@ -41,23 +41,200 @@
       <h1 class="page-title">R and Quantitative Genetics</h1>
       <p class="lead">
         Short notes, code examples, and practical workflows for quantitative genetics analyses in R.
+        Each note uses simulated data, so every code block can be copied and run as is.
       </p>
 
       <section class="section first-section" aria-labelledby="topics-title">
         <h2 id="topics-title">Topics</h2>
         <ul class="compact-list">
-          <li>Estimate phenotypic plasticity and reaction-norm parameters.</li>
-          <li>Model fixed effects in BGLR and rrBLUP.</li>
-          <li>Organize genotype, phenotype, and environmental covariate data.</li>
-          <li>Fit and compare genomic prediction models across populations and environments.</li>
+          <li><a href="#reaction-norms">Estimate phenotypic plasticity and reaction-norm parameters</a></li>
+          <li><a href="#fixed-effects">Model fixed effects in BGLR and rrBLUP</a></li>
+          <li>Organize genotype, phenotype, and environmental covariate data <span class="muted-text">(coming soon)</span></li>
+          <li>Fit and compare genomic prediction models across populations and environments <span class="muted-text">(coming soon)</span></li>
         </ul>
       </section>
+
+      <article class="section tutorial" id="reaction-norms" aria-labelledby="reaction-norms-title">
+        <h2 id="reaction-norms-title">Note 1. Reaction norms with Finlay&ndash;Wilkinson regression</h2>
+        <p class="note-meta">Base R only &middot; about 10 minutes</p>
+        <p>
+          When the same genotypes are grown in many environments, each genotype traces a
+          <em>reaction norm</em>: its phenotype as a function of the environment. The classic
+          Finlay&ndash;Wilkinson (1963) approach summarizes each reaction norm with two numbers by
+          regressing phenotype on an <strong>environmental index</strong>, the mean of all genotypes
+          in that environment minus the grand mean.
+        </p>
+        <div class="equation" role="math" aria-label="y sub i j equals a sub i plus b sub i times E sub j plus error">
+          y<sub>ij</sub> = a<sub>i</sub> + b<sub>i</sub>&thinsp;E<sub>j</sub> + &epsilon;<sub>ij</sub>
+        </div>
+        <ul class="compact-list">
+          <li><strong>a<sub>i</sub></strong> (intercept): performance of genotype <em>i</em> in an average environment.</li>
+          <li><strong>b<sub>i</sub></strong> (slope): linear plasticity. A slope above 1 means the genotype responds more than average to better environments; below 1 means it is more stable.</li>
+          <li><strong>Residual mean square</strong>: how far the genotype departs from a straight line, a measure of non-linear instability.</li>
+        </ul>
+
+        <h3>Simulate a multi-environment trial and fit the regressions</h3>
+        <pre><code class="language-r">set.seed(2026)
+n_geno &lt;- 20
+n_env  &lt;- 8
+
+# Simulate: each genotype has its own mean and its own slope on the environment
+env_effect &lt;- sort(rnorm(n_env, mean = 0, sd = 2))
+geno_mean  &lt;- rnorm(n_geno, mean = 10, sd = 1)
+geno_slope &lt;- rnorm(n_geno, mean = 1, sd = 0.25)
+
+dat &lt;- expand.grid(geno = paste0("G", 1:n_geno),
+                   env  = paste0("E", 1:n_env))
+g &lt;- as.integer(dat$geno)
+e &lt;- as.integer(dat$env)
+dat$y &lt;- geno_mean[g] + geno_slope[g] * env_effect[e] + rnorm(nrow(dat), sd = 0.5)
+
+# Step 1. Environmental index = environment mean minus grand mean
+env_mean &lt;- tapply(dat$y, dat$env, mean)
+dat$EI   &lt;- env_mean[as.character(dat$env)] - mean(dat$y)
+
+# Step 2. One regression of phenotype on the index per genotype
+fw &lt;- do.call(rbind, lapply(split(dat, dat$geno), function(d) {
+  fit &lt;- lm(y ~ EI, data = d)
+  data.frame(geno      = d$geno[1],
+             intercept = coef(fit)[1],   # performance in an average environment
+             slope     = coef(fit)[2],   # linear plasticity
+             mse       = mean(residuals(fit)^2))  # non-linear part (stability)
+}))
+rownames(fw) &lt;- NULL
+head(fw[order(fw$slope), ], 3)
+#&gt;    geno intercept     slope        mse
+#&gt; 13  G13  8.854027 0.6639367 0.26946840
+#&gt; 15  G15  7.572860 0.6715796 0.07768202
+#&gt; 10  G10  9.101004 0.7213385 0.16182870
+
+mean(fw$slope)              # always exactly 1, by construction of the index
+#&gt; [1] 1
+cor(fw$slope, geno_slope)   # recovery of the simulated slopes
+#&gt; [1] 0.9086427</code></pre>
+
+        <figure class="research-figure tutorial-figure">
+          <img src="assets/r-notes/reaction-norms.png" alt="Fitted reaction norms for 20 simulated genotypes. Most lines run roughly parallel to the dashed average line; G18 has the steepest slope and G13 the flattest." loading="lazy" width="1400" height="900">
+          <figcaption>Fitted reaction norms for the 20 simulated genotypes. G18 (slope 1.36) gains the most from good environments; G13 (slope 0.66) is the most stable.</figcaption>
+        </figure>
+
+        <h3>The same slopes from one model</h3>
+        <p>
+          Fitting all genotypes jointly gives identical slopes and is the form to extend later,
+          for example by adding a genotype-by-environment residual or a random slope in a mixed model.
+        </p>
+        <pre><code class="language-r">joint &lt;- lm(y ~ 0 + geno + geno:EI, data = dat)
+slopes &lt;- coef(joint)[grep(":EI", names(coef(joint)))]
+all.equal(unname(slopes), fw$slope)
+#&gt; [1] TRUE</code></pre>
+
+        <div class="callout">
+          <p><strong>Things to keep in mind</strong></p>
+          <ul class="compact-list">
+            <li>The environmental index is computed from the same phenotypes being regressed, so slopes average exactly 1 and carry some bias when few genotypes are tested. Use many genotypes, or an index built from a check set or from weather data.</li>
+            <li>An index built from measured environmental covariates (for example, temperature or photothermal time in a key growth window) lets you predict performance in environments that were not tested.</li>
+            <li>With unbalanced trials, compute the index from model-based environment means rather than raw means.</li>
+          </ul>
+        </div>
+      </article>
+
+      <article class="section tutorial" id="fixed-effects" aria-labelledby="fixed-effects-title">
+        <h2 id="fixed-effects-title">Note 2. Fixed effects in rrBLUP and BGLR</h2>
+        <p class="note-meta">Packages: rrBLUP, BGLR &middot; about 15 minutes</p>
+        <p>
+          Genomic prediction models usually need fixed effects alongside the markers: environment or
+          trial, block, a covariate such as flowering time, or a major QTL you want to treat as known.
+          Both packages accept a design matrix <code>X</code>, but they treat the intercept differently,
+          and that difference is the most common source of errors.
+        </p>
+        <table class="compare-table">
+          <thead>
+            <tr><th scope="col"></th><th scope="col">rrBLUP <code>mixed.solve()</code></th><th scope="col">BGLR <code>BGLR()</code></th></tr>
+          </thead>
+          <tbody>
+            <tr><th scope="row">Intercept</th><td>Only from <code>X</code> (default <code>X</code> is a column of 1s)</td><td>Always fitted separately as <code>fit$mu</code></td></tr>
+            <tr><th scope="row">Your <code>X</code> should</th><td>Include the intercept column</td><td>Exclude the intercept column</td></tr>
+            <tr><th scope="row">Estimates</th><td><code>fit$beta</code> (GLS/REML)</td><td><code>fit$ETA[[k]]$b</code>, with <code>SD.b</code> (flat prior)</td></tr>
+          </tbody>
+        </table>
+
+        <h3>Simulate markers, a location factor and a covariate</h3>
+        <pre><code class="language-r">set.seed(1)
+n &lt;- 300; p &lt;- 1000
+M &lt;- matrix(sample(c(-1, 0, 1), n * p, replace = TRUE), n, p)  # markers coded -1/0/1
+
+pheno &lt;- data.frame(
+  env       = factor(sample(c("E1", "E2", "E3"), n, replace = TRUE)),
+  flowering = rnorm(n, 70, 3)                                   # a covariate (days)
+)
+u &lt;- rnorm(p, 0, 0.05)
+pheno$y &lt;- 50 + c(E1 = 0, E2 = 2, E3 = -1)[as.character(pheno$env)] +
+           0.3 * (pheno$flowering - 70) + drop(M %*% u) + rnorm(n, 0, 1.5)
+
+X &lt;- model.matrix(~ env + flowering, data = pheno)
+colnames(X)
+#&gt; [1] "(Intercept)" "envE2"       "envE3"       "flowering"
+qr(X)$rank == ncol(X)       # full column rank? must be TRUE
+#&gt; [1] TRUE</code></pre>
+        <p>
+          <code>model.matrix()</code> turns a factor into treatment contrasts (here E1 is the reference
+          level), and <code>qr()</code> confirms the matrix has full column rank, which
+          <code>mixed.solve()</code> requires.
+        </p>
+
+        <h3>rrBLUP</h3>
+        <pre><code class="language-r">library(rrBLUP)
+
+# X must include the intercept column: passing X replaces the default column of 1s
+fit_rr &lt;- mixed.solve(y = pheno$y, Z = M, X = X, method = "REML")
+
+fit_rr$beta        # intercept, env contrasts, flowering slope
+fit_rr$Vu          # marker variance
+fit_rr$Ve          # residual variance
+
+gebv &lt;- drop(M %*% fit_rr$u)            # genomic values, fixed effects excluded
+yhat &lt;- drop(X %*% fit_rr$beta) + gebv  # fitted phenotypes</code></pre>
+
+        <h3>BGLR</h3>
+        <pre><code class="language-r">library(BGLR)
+
+# BGLR always fits its own intercept (fit$mu), so drop it from X
+X_bglr &lt;- X[, -1, drop = FALSE]
+
+ETA &lt;- list(
+  list(X = X_bglr, model = "FIXED"),   # flat prior: plain fixed effects
+  list(X = M,      model = "BRR")      # ridge regression on markers
+)
+fit_bg &lt;- BGLR(y = pheno$y, ETA = ETA, nIter = 12000, burnIn = 2000,
+               saveAt = "fixed_demo_", verbose = FALSE)
+
+fit_bg$mu          # intercept
+fit_bg$ETA[[1]]$b  # fixed effects (posterior means)
+fit_bg$ETA[[1]]$SD.b
+fit_bg$ETA[[2]]$varB
+fit_bg$varE
+
+# Formula alternative: BGLR builds X and removes the intercept for you
+ETA_f &lt;- list(list(~ env + flowering, data = pheno, model = "FIXED"),
+              list(X = M, model = "BRR"))</code></pre>
+
+        <div class="callout">
+          <p><strong>Common pitfalls</strong></p>
+          <ul class="compact-list">
+            <li>Leaving the intercept in BGLR&rsquo;s <code>X</code> makes it collinear with <code>mu</code>; the chain still runs but the two trade off and mix poorly.</li>
+            <li>Passing <code>X</code> to <code>mixed.solve()</code> without a column of 1s silently drops the intercept and shifts every other estimate.</li>
+            <li>Center continuous covariates (for example, <code>flowering - mean(flowering)</code>) so the intercept stays interpretable and the sampler mixes faster.</li>
+            <li>When predicting new lines, add the fixed part (<code>X_new %*% beta</code>) for the environment they will be grown in; GEBVs alone leave out the intercept and environment effects.</li>
+          </ul>
+        </div>
+      </article>
 
       <section class="section" aria-labelledby="future-notes-title">
         <h2 id="future-notes-title">Planned Notes</h2>
         <p>
-          This page will gradually collect concise tutorials, reusable R snippets, and example
-          datasets for students, collaborators, and researchers working with breeding data.
+          Next up: organizing genotype, phenotype, and environmental covariate data into one
+          analysis-ready object, and comparing genomic prediction models across populations and
+          environments with cross-validation.
         </p>
       </section>
     </main>
