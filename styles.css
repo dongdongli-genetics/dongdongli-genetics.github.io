@@ -178,19 +178,6 @@ a:hover {
   object-position: center top;
 }
 
-.sidebar-name {
-  margin: 0 0 0.85rem;
-  border-bottom: 0;
-  padding-bottom: 0;
-  color: #fff;
-  font-size: 1.42rem;
-  font-weight: 700;
-}
-
-.sidebar-name::after {
-  display: none;
-}
-
 .sidebar-bio {
   margin-bottom: 1.65rem;
   color: rgba(255, 255, 255, 0.94);
@@ -462,6 +449,21 @@ h3 {
 .section-heading a {
   color: var(--muted);
   font-size: 0.92rem;
+}
+
+.cv-downloads {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+.not-found {
+  padding: 3rem 0;
+  text-align: center;
+}
+
+.not-found .page-title {
+  font-size: 3rem;
 }
 
 .publication-list {
